@@ -19,3 +19,6 @@ Enable تحديد منطقة بالسحب before using the button or shortcut. D
 
 ### 1.2.1
 Image-only results replace the two text panes. After capture, the translated screenshot opens maximized and remains in the main window after Escape. Click it to reopen without another network request. Region selection still works.
+
+### 1.3.0
+Closing the main window hides it. Left-click the tray icon to restore or right-click and choose خروج نهائي to stop the application before reinstalling. OCR now scales the input, groups nearby fragments and joins likely wrapped prose before translation. Arabic is rendered right-to-left in the combined area. Grouping is heuristic and may misinterpret closely spaced columns.
