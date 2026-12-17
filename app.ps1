@@ -114,22 +114,69 @@ public class RegionPicker : Form {
   RectangleF box=new RectangleF(x,y,w,h);
   using(var fmt=new StringFormat()){
    fmt.Alignment=fmt.LineAlignment=StringAlignment.Center;
-   fmt.FormatFlags=StringFormatFlags.NoWrap | (rtl?StringFormatFlags.DirectionRightToLeft:0);
-   using(var baseFont=new Font("Segoe UI",h,GraphicsUnit.Pixel)){
-    var size=g.MeasureString(text,baseFont,PointF.Empty,fmt);
-    float px=h*Math.Min(w/Math.Max(1,size.Width),h/Math.Max(1,size.Height));
-    using(var font=new Font("Segoe UI",Math.Max(1,px),GraphicsUnit.Pixel)){
-     using(var bg=new SolidBrush(Color.FromArgb(17,30,48)))g.FillRectangle(bg,box);
-     g.DrawString(text,font,Brushes.White,box,fmt);
+   if(rtl)fmt.FormatFlags=StringFormatFlags.DirectionRightToLeft;
+   g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+   float low=1, high=Math.Min(h,256);
+   for(int i=0;i<9;i++){
+    float mid=(low+high)/2;
+    using(var trial=new Font("Segoe UI",mid,GraphicsUnit.Pixel)){
+     int chars,lines;
+     SizeF size=g.MeasureString(text,trial,new SizeF(w,h),fmt,out chars,out lines);
+     if(chars==text.Length && size.Height<=h && size.Width<=w)low=mid; else high=mid;
     }
+   }
+   using(var font=new Font("Segoe UI",low,GraphicsUnit.Pixel)){
+    using(var bg=new SolidBrush(Color.FromArgb(17,30,48)))g.FillRectangle(bg,box);
+    g.DrawString(text,font,Brushes.White,box,fmt);
    }
   }
  }
 }
 '@
+function groupText($records){
+ # Merge fragments on a shared baseline before sending the sentence to Google.
+ $lines=New-Object Collections.ArrayList
+ foreach($record in ($records | Sort-Object {$_.BoundingRect.Y})){
+  $b=$record.BoundingRect
+  $match=$null
+  foreach($candidate in $lines){
+   $a=$candidate.BoundingRect
+   $height=[Math]::Min($a.Height,$b.Height)
+   $overlap=[Math]::Min($a.Bottom,$b.Bottom)-[Math]::Max($a.Top,$b.Top)
+   $gap=[Math]::Max($a.Left,$b.Left)-[Math]::Min($a.Right,$b.Right)
+   if($overlap -ge 0.6*$height -and $gap -le 1.8*$height -and $gap -ge 0){$match=$candidate; break}
+  }
+  if(!$match){[void]$lines.Add($record); continue}
+  $before=$b.Left -lt $a.Left
+  if($sl -in 'ar','he','ur','fa'){$before=!$before}
+  if($before){$match.Text=$record.Text+' '+$match.Text}else{$match.Text+=' '+$record.Text}
+  $match.BoundingRect=[Drawing.RectangleF]::Union($a,$b)
+ }
+ # Join continued prose only when lines share a column and font size.
+ $prev=$null
+ foreach($line in $lines){
+  $b=$line.BoundingRect
+  if($prev){
+   $a=$prev.BoundingRect
+   $gap=$b.Top-$a.Bottom
+   if($gap -ge -0.15*$b.Height -and $gap -le 1.15*$b.Height -and
+      [Math]::Abs($a.Left-$b.Left) -lt 1.3*$b.Height -and $a.Width -ge 0.8*$b.Width -and
+      $prev.Text.Length -ge 28 -and $prev.Text.Length+$line.Text.Length -lt 450 -and
+      $prev.Text -notmatch '[.!?؟:。]$' -and $line.Text -notmatch '^[•–]'){
+    $prev.Text+=' '+$line.Text
+    $prev.BoundingRect=[Drawing.RectangleF]::Union($a,$b)
+    continue
+   }
+   $prev
+  }
+  $prev=$line
+ }
+ if($prev){$prev}
+}
 function showOverlay($photo,$words,$sl,$tl){
  # Keep the translation on its own OCR record, never index by nullable text.
  if(!$words.Count){throw 'لم يُكتشف نص قابل للترجمة. حدّد مساحة أكبر وتحقق من لغة الشاشة'}
+ $words=@(groupText $words)
  for($i=0;$i -lt $words.Count;){
   $batch=@(); $len=0
   while($i -lt $words.Count -and $batch.Count -lt 40 -and $len -lt 480){
@@ -144,14 +191,17 @@ function showOverlay($photo,$words,$sl,$tl){
    else{$item.Translation=requestTranslation $item.Text $sl $tl}
   }
  }
- $painted=$photo.Clone()
+ # Render small selections at higher resolution instead of enlarging rasterized glyphs.
+ $zoom=if($photo.Width*$photo.Height -le 500000){3}elseif($photo.Width*$photo.Height -le 2400000){2}else{1}
+ $painted=[Drawing.Bitmap]::new(($photo.Width*$zoom),($photo.Height*$zoom))
  try{
   $canvas=[Drawing.Graphics]::FromImage($painted)
   try{
+   $canvas.DrawImage($photo,0,0,$painted.Width,$painted.Height)
    foreach($word in $words){
     $value=$word.Translation
     $b=$word.BoundingRect
-    [RegionPicker]::PaintWord($canvas,$value,$b.X,$b.Y,$b.Width,$b.Height,($tl -in 'ar','ur','fa','he'))
+    [RegionPicker]::PaintWord($canvas,$value,($b.X*$zoom),($b.Y*$zoom),($b.Width*$zoom),($b.Height*$zoom),($tl -in 'ar','ur','fa','he'))
    }
   }finally{$canvas.Dispose()}
   $imagePanel.Image=$painted
@@ -208,12 +258,12 @@ function scan($language){
   $script:words=@()
   $limit=[int]$ocr::MaxImageDimension
   $ratio=$limit / [double][Math]::Max($img.Width,$img.Height)
-  $scale=[Math]::Min(1.0,$ratio)
+  $scale=[Math]::Min(2.0,$ratio)
   if($img.Height -lt 140 -or $img.Width -lt 480){$scale=[Math]::Min(3.0,$ratio)}
   foreach($invert in $false,$true){
    $script:words=@(readCapture $img $engine $scale $invert)
    if($script:words.Count){break}
-   $scale=[Math]::Min(2.0,$ratio)
+   $scale=[Math]::Min(1.5,$ratio)
   }
  }finally{
   $g.Dispose(); $img.Dispose()
@@ -360,17 +410,26 @@ $preview.Add_Click({
 $imagePanel.Add_Click({$preview.PerformClick()})
 $status=ui Label 'تُرسل النصوص فقط إلى ترجمة Google، وليس الصورة' 28 596 794 45
 $status.TextAlign='TopRight'; $status.ForeColor='#9DCECA'
-$hide=ui Button 'إخفاء بجانب الساعة' 416 20 184 38
-$hide.Add_Click({$form.Hide()})
 $tray=New-Object Windows.Forms.NotifyIcon
 $tray.Icon=[Drawing.SystemIcons]::Application; $tray.Text='PC Translate | Ctrl + Alt + T'; $tray.Visible=$true
-$tray.Add_Click({$form.Show(); $form.WindowState='Normal'; $form.Activate()})
+$menu=New-Object Windows.Forms.ContextMenuStrip
+$restore=$menu.Items.Add('فتح المترجم')
+$exitItem=$menu.Items.Add('خروج نهائي')
+$tray.ContextMenuStrip=$menu
+$restore.Add_Click({$form.Show(); $form.WindowState='Normal'; $form.Activate()})
+$tray.Add_MouseClick({if($_.Button -eq 'Left'){$restore.PerformClick()}})
+$exitItem.Add_Click({$script:quitting=$true; $form.Close()})
+$form.Add_FormClosing({
+ if(!$script:quitting -and $_.CloseReason -eq 'UserClosing'){
+  $_.Cancel=$true; $form.Hide()
+ }
+})
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=45
-$version=[version]'1.2.3'
+$version=[version]'1.3.0'
 $update=ui Button "تحديث التطبيق  •  $version" 614 20 208 38
 applyShortcut
-foreach($button in $preview,$hide,$update){$button.BackColor='#273954'}
+foreach($button in $preview,$update){$button.BackColor='#273954'}
 $update.Add_Click({
  $timer.Stop(); $update.Enabled=$false
  $temp=$null
@@ -411,7 +470,7 @@ try {
   $env:PCT_DOWNLOAD=$stage
   $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($worker))
   Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -ArgumentList "-NoProfile -EncodedCommand $encoded"
-  $form.Close()
+  $script:quitting=$true; $form.Close()
  }catch{$status.Text='تعذر التحديث. تحقق من الاتصال وصلاحية الكتابة في مجلد التطبيق'}
  finally{
   if($temp){Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
@@ -453,4 +512,4 @@ $timer.Add_Tick({
 })
 $timer.Start()
 if($env:PCT_TRAY -eq '1'){$form.Add_Shown({$form.Hide()})}
-try{[Windows.Forms.Application]::Run($form)}finally{if($imagePanel.Image -and $imagePanel.Image -ne $script:photo){$imagePanel.Image.Dispose()}; if($script:photo){$script:photo.Dispose()}; $tray.Dispose(); $timer.Dispose()}
+try{[Windows.Forms.Application]::Run($form)}finally{if($imagePanel.Image -and $imagePanel.Image -ne $script:photo){$imagePanel.Image.Dispose()}; if($script:photo){$script:photo.Dispose()}; $tray.Dispose(); $menu.Dispose(); $timer.Dispose()}
