@@ -23,7 +23,7 @@ function ui($kind,$text,$x,$y,$w,$h){
  $c.SetBounds($x,$y,$w,$h)
  $c.Text=$text
  if($kind -eq 'Button'){
-  $c.FlatStyle='Flat'; $c.BackColor='#175B66'; $c.ForeColor='White'
+  $c.FlatAppearance.BorderSize=0; $c.Cursor='Hand'; $c.FlatStyle='Flat'; $c.BackColor='#175B66'; $c.ForeColor='White'
  }
  $form.Controls.Add($c)
  return $c
@@ -100,9 +100,6 @@ function scan($language){
   $mem.Dispose(); $g.Dispose(); $img.Dispose()
  }
 }
-$form.ClientSize=New-Object Drawing.Size(610,615)
-$null=ui Label 'لغة النص على الشاشة' 24 72 265 28
-$null=ui Label 'الترجمة إلى' 316 72 270 28
 $src=ui ComboBox '' 24 102 270 32
 $dst=ui ComboBox '' 316 102 270 32
 $src.DropDownStyle=$dst.DropDownStyle='DropDownList'
@@ -131,21 +128,68 @@ if(Test-Path $prefs){
  if($src.Items.Contains($saved[0])){$src.SelectedItem=$saved[0]}
  if($dst.Items.Contains($saved[1])){$dst.SelectedItem=$saved[1]}
 }
-$go=ui Button 'ترجمة الشاشة    •    Ctrl + Alt + T' 24 150 562 47
-$status=ui Label 'يُرسل النص فقط إلى ترجمة Google وليس الصورة' 24 209 562 50
-$output=ui TextBox '' 24 262 562 278
-$output.Multiline=$true; $output.Height=278; $output.ReadOnly=$true; $output.BackColor='White'; $output.ScrollBars='Vertical'
-$copy=ui Button 'نسخ النص' 24 556 270 40
+$form.BackColor='#101725'; $form.ForeColor='#E6EDF9'; $title.ForeColor='#66E0CB'
+$form.ClientSize=New-Object Drawing.Size(850,610)
+$form.AutoScroll=$true
+$src.SetBounds(448,102,374,32); $dst.SetBounds(28,102,374,32)
+$src.RightToLeft=$dst.RightToLeft='Yes'
+$go=ui Button 'ترجمة الشاشة' 448 153 374 46
+$go.BackColor='#64E3CB'; $go.ForeColor='#10232A'
+$go.Font=New-Object Drawing.Font('Segoe UI',13,[Drawing.FontStyle]::Bold)
+$mods=ui ComboBox '' 28 161 158 32
+$key=ui ComboBox '' 196 161 86 32
+$mods.DropDownStyle=$key.DropDownStyle='DropDownList'
+$mods.Items.AddRange([object[]]@('Ctrl + Alt','Ctrl + Shift','Alt + Shift','Ctrl','Alt'))
+foreach($k in @(65..90)+@(112..123)){
+ [void]$key.Items.Add(([Windows.Forms.Keys]$k).ToString())
+}
+foreach($list in $mods,$key,$src,$dst){$list.BackColor="#202D43"; $list.ForeColor="White"; $list.FlatStyle="Flat"}
+$mods.SelectedIndex=0; $key.SelectedItem='T'
+$shortcutFile="$env:LOCALAPPDATA\PCTranslate.keys"
+if(Test-Path $shortcutFile){
+ $saved=@(Get-Content $shortcutFile)
+ if($saved.Count -eq 2 -and $mods.Items.Contains($saved[0]) -and $key.Items.Contains($saved[1])){
+  $mods.SelectedItem=$saved[0]; $key.SelectedItem=$saved[1]
+ }
+}
+function applyShortcut {
+ $script:vk=[int][Enum]::Parse([Windows.Forms.Keys],$key.Text)
+ $tray.Text="PC Translate | $($mods.Text) + $($key.Text)"
+}
+$changed={
+ applyShortcut
+ @($mods.Text,$key.Text) | Set-Content $shortcutFile
+ $status.Text="تم حفظ الاختصار: $($mods.Text) + $($key.Text)"
+}
+$mods.Add_SelectedIndexChanged($changed); $key.Add_SelectedIndexChanged($changed)
+$original=ui TextBox '' 448 260 374 228
+$output=ui TextBox '' 28 260 374 228
+foreach($box in $original,$output){
+ $box.Multiline=$true; $box.Height=228; $box.BorderStyle='None'; $box.ScrollBars='Vertical'
+ $box.BackColor='#202D43'; $box.ForeColor='#F1F6FC'; $box.Font=New-Object Drawing.Font('Segoe UI',13)
+}
+$output.ReadOnly=$true; $output.RightToLeft='Yes'
+$original.Text=''
+foreach($label in @(@('لغة الشاشة',448,72,374),@('الترجمة إلى',28,72,374),@('اختصار الالتقاط',284,160,118),@('النص الأصلي  ·  قابل للتعديل',448,220,374),@('الترجمة',28,220,374))){
+ $caption=ui Label $label[0] $label[1] $label[2] $label[3] 30
+ $caption.TextAlign='MiddleRight'; $caption.ForeColor='#B8C9E4'
+}
+$status=ui Label 'تُرسل النصوص فقط إلى ترجمة Google، وليس الصورة' 28 555 794 45
+$status.TextAlign='TopRight'; $status.ForeColor='#9DCECA'
+$copy=ui Button 'نسخ الترجمة' 28 499 374 40
 $copy.Add_Click({if($output.Text){[Windows.Forms.Clipboard]::SetText($output.Text)}})
-$hide=ui Button 'إخفاء بجانب الساعة' 316 556 270 40
+$retry=ui Button 'ترجمة النص المعدّل' 448 499 374 40
+$hide=ui Button 'إخفاء بجانب الساعة' 416 20 184 38
 $hide.Add_Click({$form.Hide()})
 $tray=New-Object Windows.Forms.NotifyIcon
 $tray.Icon=[Drawing.SystemIcons]::Application; $tray.Text='PC Translate | Ctrl + Alt + T'; $tray.Visible=$true
 $tray.Add_Click({$form.Show(); $form.WindowState='Normal'; $form.Activate()})
 $timer=New-Object Windows.Forms.Timer
-$timer.Interval=70
-$version=[version]'1.0.1'
-$update=ui Button "تحديث التطبيق  •  $version" 348 20 238 38
+$timer.Interval=45
+$version=[version]'1.1.0'
+$update=ui Button "تحديث التطبيق  •  $version" 614 20 208 38
+applyShortcut
+foreach($button in $copy,$retry,$hide,$update){$button.BackColor='#273954'}
 $update.Add_Click({
  $timer.Stop(); $update.Enabled=$false
  $temp=$null
@@ -193,31 +237,65 @@ try {
   if(!$form.IsDisposed){$timer.Start(); $update.Enabled=$true}
  }
 })
-function translateScreen {
+function translationChunks([string]$text){
+ # Prefer complete sentences and paragraph boundaries over arbitrary word cuts.
+ while($text.Length -gt 700){
+  $prefix=$text.Substring(0,700)
+  $cut=[regex]::Match($prefix,'(?s)^.{200,}(?:[.!?؟。！？]\s+|\r?\n)').Length
+  if(!$cut){$cut=[regex]::Match($prefix,'(?s)^.+\s').Length}
+  if(!$cut){$cut=700; if([char]::IsHighSurrogate($prefix[699])){$cut--}}
+  $text.Substring(0,$cut)
+  $text=$text.Substring($cut)
+ }
+ $text
+}
+function translateScreen([bool]$capture=$true) {
  $timer.Stop(); $go.Enabled=$false
  try{
-  ensureOCR $langs[$src.SelectedIndex]
+  $language=$langs[$src.SelectedIndex]
+  $sl=$language.LanguageTag.Split('-')[0]
+  if($sl -eq 'zh'){$sl=if($language.LanguageTag -match 'TW|HK|Hant'){'zh-TW'}else{'zh-CN'}}
   @($src.Text,$dst.Text) | Set-Content $prefs -Encoding UTF8
-  $form.Hide(); Start-Sleep -Milliseconds 320
-  $output.Clear(); $text=scan $langs[$src.SelectedIndex]
+  if($capture){
+   ensureOCR $language
+   $form.Hide(); Start-Sleep -Milliseconds 320
+   $original.RightToLeft=if($sl -in 'ar','fa','he','ur'){'Yes'}else{'No'}
+   $original.Text=scan $language
+  }
+  $output.Clear()
+  # Reconnect wrapped English prose, but leave short UI labels on separate lines.
+  $text=$original.Text.Trim()
+  if($sl -eq 'en'){
+   $text=$text -creplace '(?m)^([^\r\n]{35,}[a-z,])\r?\n(?=[a-z])','$1 '
+  }
   if(!$text){throw 'لم يُكتشف نص. تحقق من لغة الشاشة'}
   $tl=$targets[$dst.Text]
   $output.RightToLeft=if($tl -in 'ar','ur','fa'){'Yes'}else{'No'}
   $status.Text='جارٍ الترجمة...'; $form.Show(); $form.Refresh()
-  foreach($chunk in [regex]::Matches($text,'(?s).{1,550}(?=\s|$)|.{1,550}')){
-   $q=[uri]::EscapeDataString($chunk.Value)
-   $url="https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t&q=$q"
+  foreach($chunk in (translationChunks $text)){
+   $q=[uri]::EscapeDataString($chunk)
+   $url="https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
    $client=New-Object Net.WebClient; $client.Encoding=[Text.Encoding]::UTF8
    try{$json=$client.DownloadString($url) | ConvertFrom-Json}finally{$client.Dispose()}
+   if(!$json[0]){throw 'تعذر الحصول على الترجمة'}
    foreach($piece in $json[0]){$output.AppendText([string]$piece[0])}
+   if($chunk -match '\s$' -and $output.Text -notmatch '\s$'){
+    if($chunk.EndsWith("`n")){$output.AppendText("`r`n")}else{$output.AppendText(' ')}
+   }
   }
   $status.Text='تمت الترجمة • يُرسل النص فقط إلى Google'
  }catch{$status.Text=$_.Exception.Message}
  finally{$form.Show(); $form.WindowState='Normal'; $form.Activate(); $go.Enabled=$true; $timer.Start()}
 }
 $go.Add_Click({translateScreen})
+$retry.Add_Click({translateScreen $false})
 $timer.Add_Tick({
- $pressed=[KeysAPI]::GetAsyncKeyState(17) -lt 0 -and [KeysAPI]::GetAsyncKeyState(18) -lt 0 -and [KeysAPI]::GetAsyncKeyState(84) -lt 0
+ $pressed=[KeysAPI]::GetAsyncKeyState($script:vk) -lt 0
+ if($pressed){
+  foreach($modifier in @{Ctrl=17;Alt=18;Shift=16}.GetEnumerator()){
+   if(([KeysAPI]::GetAsyncKeyState($modifier.Value) -lt 0) -ne $mods.Text.Contains($modifier.Key)){$pressed=$false}
+  }
+ }
  if($pressed -and !$script:down){$script:down=$true; translateScreen}
  $script:down=$pressed
 })
