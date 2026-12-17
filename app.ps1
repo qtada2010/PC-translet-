@@ -64,6 +64,10 @@ if([IO.Path]::GetFileName($env:PCT_EXE) -ne 'PCTranslate.exe'){
   }
   Start-Process -FilePath $exe; $form.Close()
  }catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message)}})
+ # Hold Shift when opening setup to customize installation.
+ if(!([Windows.Forms.Control]::ModifierKeys -band [Windows.Forms.Keys]::Shift)){
+  $form.Add_Shown({$install.PerformClick()})
+ }
  [void]$form.ShowDialog(); return
 }
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -102,12 +106,26 @@ $null=ui Label 'الترجمة إلى' 316 72 270 28
 $src=ui ComboBox '' 24 102 270 32
 $dst=ui ComboBox '' 316 102 270 32
 $src.DropDownStyle=$dst.DropDownStyle='DropDownList'
+$languageType=[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]
 $langs=@($ocr::AvailableRecognizerLanguages)
+# Offer common Windows OCR packs even on a clean installation.
+foreach($tag in 'en-US','fr-FR','de-DE','es-ES','it-IT','ja-JP','ko-KR','zh-CN','ru-RU','pt-BR'){
+ if($langs.LanguageTag -notcontains $tag){$langs+=$languageType::new($tag)}
+}
+function ensureOCR($language){
+ if($ocr::IsLanguageSupported($language)){return}
+ $tag=$language.LanguageTag
+ if($tag -notmatch '^[a-z]{2}-[a-z]{2}$'){throw 'لغة غير مدعومة'}
+ $status.Text='جارٍ تجهيز قراءة النصوص عبر Windows Update...'; $form.Refresh()
+ $process=Start-Process -FilePath "$env:SystemRoot\System32\dism.exe" -Verb RunAs -ArgumentList "/Online /Add-Capability /CapabilityName:Language.OCR~~~$tag~0.0.1.0 /NoRestart" -Wait -PassThru
+ if($process.ExitCode -eq 3010){throw 'يتطلب ويندوز إعادة التشغيل لإكمال التثبيت'}
+ if($process.ExitCode -ne 0 -or !$ocr::IsLanguageSupported($language)){throw 'تعذر تجهيز اللغة. تحقق من Windows Update ثم أعد المحاولة'}
+}
 foreach($l in $langs){[void]$src.Items.Add($l.DisplayName)}
 $targets=[ordered]@{'العربية'='ar';English='en';'Français'='fr';Deutsch='de';'Español'='es';Italiano='it';'Türkçe'='tr';'Русский'='ru';'中文'='zh-CN';'日本語'='ja';'한국어'='ko';'اردو'='ur';'हिन्दी'='hi';'فارسی'='fa';'Português'='pt'}
 foreach($name in $targets.Keys){[void]$dst.Items.Add($name)}
 $prefs="$env:LOCALAPPDATA\PCTranslate.languages"
-if($src.Items.Count){$src.SelectedIndex=0}; $dst.SelectedIndex=0
+$src.SelectedIndex=[array]::IndexOf([object[]]$langs.LanguageTag,'en-US'); $dst.SelectedIndex=0
 if(Test-Path $prefs){
  $saved=Get-Content $prefs -Encoding UTF8
  if($src.Items.Contains($saved[0])){$src.SelectedItem=$saved[0]}
@@ -126,7 +144,7 @@ $tray.Icon=[Drawing.SystemIcons]::Application; $tray.Text='PC Translate | Ctrl +
 $tray.Add_Click({$form.Show(); $form.WindowState='Normal'; $form.Activate()})
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=70
-$version=[version]'1.0.0'
+$version=[version]'1.0.1'
 $update=ui Button "تحديث التطبيق  •  $version" 348 20 238 38
 $update.Add_Click({
  $timer.Stop(); $update.Enabled=$false
@@ -138,11 +156,18 @@ $update.Add_Click({
   $latest=[version]$release.tag_name.TrimStart('v')
   if($latest -le $version){$status.Text='أنت تستخدم أحدث إصدار'; return}
   $asset=$release.assets | Where-Object name -eq 'PCTranslate-Setup.exe'
-  if($asset.digest -notmatch '^sha256:[a-f0-9]{64}$'){throw 'Missing checksum'}
+  $url=$asset.browser_download_url
+  $digest=$asset.digest
+  if(!$asset){
+   $url="https://github.com/qtada2010/PC-translet-/raw/refs/tags/v$latest/PCTranslate-Setup.exe"
+   if($release.body -notmatch 'sha256:[a-f0-9]{64}'){throw 'Missing checksum'}
+   $digest=$Matches[0]
+  }
+  if($digest -notmatch '^sha256:[a-f0-9]{64}$'){throw 'Missing checksum'}
   $status.Text="جارٍ تنزيل الإصدار $latest ..."; $form.Refresh()
   $temp=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()+'.exe')
-  Invoke-WebRequest $asset.browser_download_url -UseBasicParsing -OutFile $temp -TimeoutSec 90
-  if(('sha256:'+(Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash) -ne $asset.digest){throw 'Checksum mismatch'}
+  Invoke-WebRequest $url -UseBasicParsing -OutFile $temp -TimeoutSec 90
+  if(('sha256:'+(Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash) -ne $digest){throw 'Checksum mismatch'}
   $env:PCT_DOWNLOAD=$temp
   $worker=@'
 $ErrorActionPreference='Stop'
@@ -171,7 +196,7 @@ try {
 function translateScreen {
  $timer.Stop(); $go.Enabled=$false
  try{
-  if($src.SelectedIndex -lt 0){throw 'ثبّت حزمة التعرف على النص OCR من إعدادات اللغة في ويندوز'}
+  ensureOCR $langs[$src.SelectedIndex]
   @($src.Text,$dst.Text) | Set-Content $prefs -Encoding UTF8
   $form.Hide(); Start-Sleep -Milliseconds 320
   $output.Clear(); $text=scan $langs[$src.SelectedIndex]

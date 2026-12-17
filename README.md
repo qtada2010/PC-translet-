@@ -1,6 +1,6 @@
 # PC Translate
 
-Windows 10/11 x64, Windows PowerShell 5.1 and a Windows OCR language pack required. Run `PCTranslate-Setup.exe` without renaming it. Choose a writable per-user directory. Close existing copies before reinstalling. The installed `PCTranslate.exe` uses its filename to select application mode.
+Windows 10/11 x64, Windows PowerShell 5.1 required. Setup installs automatically for the current user; hold Shift at launch for custom options. Missing supported OCR packs are requested via Windows Update on first capture (requires administrator approval). Run `PCTranslate-Setup.exe` without renaming it. Choose a writable per-user directory. Close existing copies before reinstalling. The installed `PCTranslate.exe` uses its filename to select application mode.
 
 Select an installed OCR language and translation target. Ctrl+Alt+T captures the entire virtual desktop, including other monitors. OCR runs locally; recognized text goes to Google's unofficial translation endpoint over HTTPS and may appear in service logs. Avoid sensitive screens. The endpoint may throttle or stop working. Results appear as plain text, not an overlay. Click the tray icon to restore, close the window to exit.
 
