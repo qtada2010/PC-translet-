@@ -143,7 +143,7 @@ function showOverlay($photo,$words,$sl,$tl){
   }
   for($j=0;$j -lt $batch.Count;$j++){$dict[$batch[$j]]=$lines[$j]}
  }
- $painted=$photo.Clone(); $view=New-Object Windows.Forms.Form
+ $painted=$photo.Clone()
  try{
   $canvas=[Drawing.Graphics]::FromImage($painted)
   try{
@@ -153,6 +153,13 @@ function showOverlay($photo,$words,$sl,$tl){
     [RegionPicker]::PaintWord($canvas,$value,$b.X,$b.Y,$b.Width,$b.Height,($tl -in 'ar','ur','fa','he'))
    }
   }finally{$canvas.Dispose()}
+  $imagePanel.Image=$painted
+  $preview.Enabled=$true
+ }catch{$painted.Dispose(); throw}
+}
+function openImage($photo,$painted){
+ $view=New-Object Windows.Forms.Form
+ try{
   $view.Text='PC Translate   |   اضغط مطوّلًا لرؤية الأصل   •   انقر مرتين للحجم الحقيقي   •   Esc للإغلاق'
   $view.BackColor='#101725'; $view.WindowState='Maximized'; $view.AutoScroll=$true; $view.KeyPreview=$true
   $pic=New-Object Windows.Forms.PictureBox
@@ -164,7 +171,7 @@ function showOverlay($photo,$words,$sl,$tl){
   })
   $view.Add_KeyDown({if($_.KeyCode -eq 'Escape'){$view.Close()}})
   [void]$view.ShowDialog($form)
- }finally{$view.Dispose(); $painted.Dispose()}
+ }finally{$pic.Image=$null; $view.Dispose()}
 }
 function requestTranslation($chunk,$sl,$tl){
    $q=[uri]::EscapeDataString($chunk)
@@ -196,7 +203,12 @@ function scan($language){
   $d=waitResult ($decoder::CreateAsync($stream)) $decoder
   $soft=waitResult ($d.GetSoftwareBitmapAsync()) $bitmap
   $result=waitResult ($engine.RecognizeAsync($soft)) $resultType
-  $script:photo=$img.Clone()
+  $next=$img.Clone()
+  $old=$imagePanel.Image
+  $imagePanel.Image=$next; $hint.Visible=$false; $preview.Enabled=$false
+  if($old -and $old -ne $script:photo){$old.Dispose()}
+  if($script:photo){$script:photo.Dispose()}
+  $script:photo=$next
   $script:words=@(foreach($line in $result.Lines){foreach($word in $line.Words){$word}})
   $result.Lines.Text -join "`r`n"
  }finally{
@@ -266,32 +278,27 @@ $changed={
  $status.Text="تم حفظ الاختصار: $($mods.Text) + $($key.Text)"
 }
 $mods.Add_SelectedIndexChanged($changed); $key.Add_SelectedIndexChanged($changed)
-$original=ui TextBox '' 448 260 374 228
-$output=ui TextBox '' 28 260 374 228
-foreach($box in $original,$output){
- $box.Multiline=$true; $box.Height=228; $box.BorderStyle='None'; $box.ScrollBars='Vertical'
- $box.BackColor='#202D43'; $box.ForeColor='#F1F6FC'; $box.Font=New-Object Drawing.Font('Segoe UI',13)
-}
-$output.ReadOnly=$true; $output.RightToLeft='Yes'
-$original.Text=''
-foreach($label in @(@('لغة الشاشة',448,72,374),@('الترجمة إلى',28,72,374),@('اختصار الالتقاط',284,160,118),@('النص الأصلي  ·  قابل للتعديل',448,220,374),@('الترجمة',28,220,374))){
+$imagePanel=New-Object Windows.Forms.PictureBox
+$imagePanel.SetBounds(28,218,794,315)
+$imagePanel.SizeMode='Zoom'; $imagePanel.BackColor='#192438'; $imagePanel.Cursor='Hand'
+$form.Controls.Add($imagePanel)
+$hint=ui Label 'التقط الشاشة أو حدّد منطقة لعرض الترجمة على الصورة هنا' 28 218 794 315
+$hint.BackColor=$imagePanel.BackColor; $hint.TextAlign='MiddleCenter'; $hint.BringToFront()
+foreach($label in @(@('لغة الشاشة',448,72,374),@('الترجمة إلى',28,72,374),@('اختصار الالتقاط',284,160,118))){
  $caption=ui Label $label[0] $label[1] $label[2] $label[3] 30
  $caption.TextAlign='MiddleRight'; $caption.ForeColor='#B8C9E4'
 }
 $region=ui CheckBox 'تحديد منطقة بالسحب' 596 548 226 38
-$overlay=ui CheckBox 'عرض الترجمة على الصورة' 316 548 260 38
-$region.RightToLeft=$overlay.RightToLeft='Yes'; $overlay.Checked=$true
-$preview=ui Button 'عرض الصورة مجددًا' 28 548 250 38
+$region.RightToLeft='Yes'
+$preview=ui Button 'تكبير الصورة' 28 548 250 38
 $preview.Enabled=$false
 $preview.Add_Click({
  $timer.Stop()
- try{showOverlay $script:photo $script:words $script:sourceCode $targets[$dst.Text]; $status.Text='تم عرض الصورة'}catch{$status.Text=$_.Exception.Message}finally{$timer.Start()}
+ try{openImage $script:photo $imagePanel.Image}finally{$timer.Start()}
 })
+$imagePanel.Add_Click({$preview.PerformClick()})
 $status=ui Label 'تُرسل النصوص فقط إلى ترجمة Google، وليس الصورة' 28 596 794 45
 $status.TextAlign='TopRight'; $status.ForeColor='#9DCECA'
-$copy=ui Button 'نسخ الترجمة' 28 499 374 40
-$copy.Add_Click({if($output.Text){[Windows.Forms.Clipboard]::SetText($output.Text)}})
-$retry=ui Button 'ترجمة النص المعدّل' 448 499 374 40
 $hide=ui Button 'إخفاء بجانب الساعة' 416 20 184 38
 $hide.Add_Click({$form.Hide()})
 $tray=New-Object Windows.Forms.NotifyIcon
@@ -299,10 +306,10 @@ $tray.Icon=[Drawing.SystemIcons]::Application; $tray.Text='PC Translate | Ctrl +
 $tray.Add_Click({$form.Show(); $form.WindowState='Normal'; $form.Activate()})
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=45
-$version=[version]'1.2.0'
+$version=[version]'1.2.1'
 $update=ui Button "تحديث التطبيق  •  $version" 614 20 208 38
 applyShortcut
-foreach($button in $copy,$retry,$hide,$update){$button.BackColor='#273954'}
+foreach($button in $preview,$hide,$update){$button.BackColor='#273954'}
 $update.Add_Click({
  $timer.Stop(); $update.Enabled=$false
  $temp=$null
@@ -350,60 +357,26 @@ try {
   if(!$form.IsDisposed){$timer.Start(); $update.Enabled=$true}
  }
 })
-function translationChunks([string]$text){
- # Prefer complete sentences and paragraph boundaries over arbitrary word cuts.
- while($text.Length -gt 700){
-  $prefix=$text.Substring(0,700)
-  $cut=[regex]::Match($prefix,'(?s)^.{200,}(?:[.!?؟。！？]\s+|\r?\n)').Length
-  if(!$cut){$cut=[regex]::Match($prefix,'(?s)^.+\s').Length}
-  if(!$cut){$cut=700; if([char]::IsHighSurrogate($prefix[699])){$cut--}}
-  $text.Substring(0,$cut)
-  $text=$text.Substring($cut)
- }
- $text
-}
-function translateScreen([bool]$capture=$true) {
+function translateScreen {
  $timer.Stop(); $go.Enabled=$false
  try{
   $language=$langs[$src.SelectedIndex]
   $sl=$language.LanguageTag.Split('-')[0]
   if($sl -eq 'zh'){$sl=if($language.LanguageTag -match 'TW|HK|Hant'){'zh-TW'}else{'zh-CN'}}
   @($src.Text,$dst.Text) | Set-Content $prefs -Encoding UTF8
-  if($capture){
-   ensureOCR $language
-   $form.Hide(); Start-Sleep -Milliseconds 320
-   $original.RightToLeft=if($sl -in 'ar','fa','he','ur'){'Yes'}else{'No'}
-   $preview.Enabled=$false
-   if($script:photo){$script:photo.Dispose(); $script:photo=$null}
-   $script:sourceCode=$sl
-   $original.Text=scan $language
-  }
-  $output.Clear()
-  # Reconnect wrapped English prose, but leave short UI labels on separate lines.
-  $text=$original.Text.Trim()
-  if($sl -eq 'en'){
-   $text=$text -creplace '(?m)^([^\r\n]{35,}[a-z,])\r?\n(?=[a-z])','$1 '
-  }
+  ensureOCR $language
+  $form.Hide(); Start-Sleep -Milliseconds 320
+  $text=scan $language
+  $form.Show(); $form.WindowState='Normal'; $form.Refresh()
   if(!$text){throw 'لم يُكتشف نص. تحقق من لغة الشاشة'}
-  $tl=$targets[$dst.Text]
-  $output.RightToLeft=if($tl -in 'ar','ur','fa'){'Yes'}else{'No'}
-  $status.Text='جارٍ الترجمة...'; $form.Show(); $form.Refresh()
-  foreach($chunk in (translationChunks $text)){
-   $output.AppendText((requestTranslation $chunk $sl $tl))
-   if($chunk -match '\s$' -and $output.Text -notmatch '\s$'){
-    if($chunk.EndsWith("`n")){$output.AppendText("`r`n")}else{$output.AppendText(' ')}
-   }
-  }
-  if($capture){
-   $preview.Enabled=$true
-   if($overlay.Checked){showOverlay $script:photo $script:words $sl $tl}
-  }
+  showOverlay $script:photo $script:words $sl $targets[$dst.Text]
+  openImage $script:photo $imagePanel.Image
   $status.Text='تمت الترجمة • يُرسل النص فقط إلى Google'
  }catch{$status.Text=$_.Exception.Message}
  finally{$form.Show(); $form.WindowState='Normal'; $form.Activate(); $go.Enabled=$true; $timer.Start()}
 }
 $go.Add_Click({translateScreen})
-$retry.Add_Click({translateScreen $false})
+
 $timer.Add_Tick({
  $pressed=[KeysAPI]::GetAsyncKeyState($script:vk) -lt 0
  if($pressed){
@@ -416,4 +389,4 @@ $timer.Add_Tick({
 })
 $timer.Start()
 if($env:PCT_TRAY -eq '1'){$form.Add_Shown({$form.Hide()})}
-try{[Windows.Forms.Application]::Run($form)}finally{if($script:photo){$script:photo.Dispose()}; $tray.Dispose(); $timer.Dispose()}
+try{[Windows.Forms.Application]::Run($form)}finally{if($imagePanel.Image -and $imagePanel.Image -ne $script:photo){$imagePanel.Image.Dispose()}; if($script:photo){$script:photo.Dispose()}; $tray.Dispose(); $timer.Dispose()}

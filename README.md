@@ -16,3 +16,6 @@ Choose the source language explicitly: it controls both OCR and translation. Cor
 
 ### 1.2.0
 Enable تحديد منطقة بالسحب before using the button or shortcut. Drag over the frozen desktop; Escape or right-click cancels. Only the crop is recognized. The optional overlay sends additional batches of individual words to Google; translations may differ from contextual text. Hold the mouse button for the original and double-click to toggle native size. The last capture is kept in memory until replaced or closed. Preview again repeats word translation requests.
+
+### 1.2.1
+Image-only results replace the two text panes. After capture, the translated screenshot opens maximized and remains in the main window after Escape. Click it to reopen without another network request. Region selection still works.
