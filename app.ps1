@@ -117,12 +117,13 @@ public class RegionPicker : Form {
    if(rtl)fmt.FormatFlags=StringFormatFlags.DirectionRightToLeft;
    g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
    float low=1, high=Math.Min(h,256);
+   box.Inflate(-w*0.025f,-h*0.045f);
    for(int i=0;i<9;i++){
     float mid=(low+high)/2;
     using(var trial=new Font("Segoe UI",mid,GraphicsUnit.Pixel)){
      int chars,lines;
-     SizeF size=g.MeasureString(text,trial,new SizeF(w,h),fmt,out chars,out lines);
-     if(chars==text.Length && size.Height<=h && size.Width<=w)low=mid; else high=mid;
+     SizeF size=g.MeasureString(text,trial,new SizeF(box.Width,100000f),fmt,out chars,out lines);
+     if(chars==text.Length && size.Height<=box.Height*0.95f && size.Width<=box.Width)low=mid; else high=mid;
     }
    }
    using(var font=new Font("Segoe UI",low,GraphicsUnit.Pixel)){
@@ -138,8 +139,10 @@ function groupText($records){
  $lines=New-Object Collections.ArrayList
  foreach($record in ($records | Sort-Object {$_.BoundingRect.Y})){
   $b=$record.BoundingRect
+  if($record.Isolated){[void]$lines.Add($record); continue}
   $match=$null
   foreach($candidate in $lines){
+   if($candidate.Isolated){continue}
    $a=$candidate.BoundingRect
    $height=[Math]::Min($a.Height,$b.Height)
    $overlap=[Math]::Min($a.Bottom,$b.Bottom)-[Math]::Max($a.Top,$b.Top)
@@ -159,9 +162,9 @@ function groupText($records){
   if($prev){
    $a=$prev.BoundingRect
    $gap=$b.Top-$a.Bottom
-   if($gap -ge -0.15*$b.Height -and $gap -le 1.15*$b.Height -and
-      [Math]::Abs($a.Left-$b.Left) -lt 1.3*$b.Height -and $a.Width -ge 0.8*$b.Width -and
-      $prev.Text.Length -ge 28 -and $prev.Text.Length+$line.Text.Length -lt 450 -and
+   if(!$line.Isolated -and !$prev.Isolated -and $gap -ge -0.15*$b.Height -and $gap -le 1.15*$b.Height -and
+      ([Math]::Abs($a.Left-$b.Left) -lt 1.3*$b.Height -or [Math]::Abs(($a.Left+$a.Right)-($b.Left+$b.Right)) -lt 1.5*$b.Height) -and $a.Width -ge 0.8*$b.Width -and
+      $prev.Text.Length -ge 20 -and $prev.Text.Length+$line.Text.Length -lt 450 -and
       $prev.Text -notmatch '[.!?؟:。]$' -and $line.Text -notmatch '^[•–]'){
     $prev.Text+=' '+$line.Text
     $prev.BoundingRect=[Drawing.RectangleF]::Union($a,$b)
@@ -224,7 +227,20 @@ function openImage($photo,$painted){
   [void]$view.ShowDialog($form)
  }finally{$pic.Image=$null; $view.Dispose()}
 }
+function localizeNames([string]$text){
+ # Avoid changing links, email addresses, paths and domain names.
+ $pattern='(?i)(?<![\w@./-])Git\s*Hub(?![\w/-]|\.\w)'
+ $text=[regex]::Replace($text,$pattern,'جيت هوب')
+ return ($text -replace '(?<!\p{L})غيت\s*هب(?!\p{L})','جيت هوب')
+}
 function requestTranslation($chunk,$sl,$tl){
+   if($tl -eq 'ar'){
+    if($chunk -match '^\s*git\s*hub\s*$'){return 'جيت هوب'}
+    if($sl -eq 'en'){
+     # Normalize common idioms as complete phrases, not individual words.
+     $chunk=$chunk -replace '\bgive it a shot\b','give it a try' -replace '\bended up enjoying\b','enjoyed' -replace '\bhow much fun ([^.!?\r\n]+?) had (last (?:year|week|month|summer))\b','how much $1 enjoyed it $2'
+    }
+   }
    $q=[uri]::EscapeDataString($chunk)
    $url="https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
    $client=New-Object Net.WebClient; $client.Encoding=[Text.Encoding]::UTF8
@@ -232,9 +248,10 @@ function requestTranslation($chunk,$sl,$tl){
    if(!$json -or !$json[0]){throw 'تعذر الحصول على الترجمة'}
    $reply=$(foreach($piece in $json[0]){if($piece){[string]$piece[0]}}) -join ''
    if([string]::IsNullOrWhiteSpace($reply)){throw 'لم تُرجع خدمة الترجمة نصًا'}
+   if($tl -eq 'ar'){$reply=localizeNames $reply}
    return $reply
 }
-function scan($language){
+function scan($language,$tl){
  $engine=$ocr::TryCreateFromLanguage($language)
  $r=[Windows.Forms.SystemInformation]::VirtualScreen
  $img=New-Object Drawing.Bitmap($r.Width,$r.Height)
@@ -261,7 +278,7 @@ function scan($language){
   $scale=[Math]::Min(2.0,$ratio)
   if($img.Height -lt 140 -or $img.Width -lt 480){$scale=[Math]::Min(3.0,$ratio)}
   foreach($invert in $false,$true){
-   $script:words=@(readCapture $img $engine $scale $invert)
+   $script:words=@(readCapture $img $engine $scale $invert $tl)
    if($script:words.Count){break}
    $scale=[Math]::Min(1.5,$ratio)
   }
@@ -269,7 +286,7 @@ function scan($language){
   $g.Dispose(); $img.Dispose()
  }
 }
-function readCapture($img,$engine,$scale,$invert){
+function readCapture($img,$engine,$scale,$invert,$tl){
  $w=[int]($img.Width*$scale); $h=[int]($img.Height*$scale)
  $inputImage=[Drawing.Bitmap]::new($w,$h)
  $mem=New-Object IO.MemoryStream
@@ -296,11 +313,24 @@ function readCapture($img,$engine,$scale,$invert){
   if($plain -notmatch '\p{L}'){return}
   # A Windows Runtime collection may expose Text but no usable word bounds.
   # Keep full sentences together and map scaled coordinates to the original.
+  $arabic='[\u0620-\u064A\u066E-\u06D3\uFB50-\uFDFF\uFE70-\uFEFC]'
   $rows=@()
   try{
    foreach($line in $result.Lines){
     $sentence=([string]$line.Text).Trim()
     if($sentence -notmatch '\p{L}'){continue}
+    if($tl -eq 'ar' -and $sentence -match $arabic){
+     # Do not paint across existing Arabic, even in a mixed OCR line.
+     foreach($token in $line.Words){
+      $name=[string]$token.Text
+      if($name -match $arabic -or $name -notmatch '[A-Za-z]'){continue}
+      $r=$token.BoundingRect
+      if(!$r.Width -or !$r.Height){continue}
+      $box=[Drawing.RectangleF]::new($r.X/$scale,$r.Y/$scale,$r.Width/$scale,$r.Height/$scale)
+      $rows+=[pscustomobject]@{Text=$name; BoundingRect=$box; Translation=''; Isolated=$true}
+     }
+     continue
+    }
     $left=$w; $top=$h; $right=$bottom=0
     foreach($token in $line.Words){
      $r=$token.BoundingRect
@@ -316,6 +346,7 @@ function readCapture($img,$engine,$scale,$invert){
    }
   }catch{$rows=@()}
   if($rows.Count){return $rows}
+  if($tl -eq 'ar' -and $plain -match $arabic){return}
   $parts=@($plain -split '\r?\n' | Where-Object {$_ -match '\p{L}'})
   $height=$img.Height / $parts.Count
   for($n=0;$n -lt $parts.Count;$n++){
@@ -426,7 +457,7 @@ $form.Add_FormClosing({
 })
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=45
-$version=[version]'1.3.0'
+$version=[version]'1.3.1'
 $update=ui Button "تحديث التطبيق  •  $version" 614 20 208 38
 applyShortcut
 foreach($button in $preview,$update){$button.BackColor='#273954'}
@@ -490,7 +521,7 @@ function translateScreen {
   if(!$targetName){throw 'اختر لغة الترجمة'}
   $tl=$targets[$targetName]
   if(!$tl){throw 'لغة الترجمة غير متوفرة'}
-  scan $language
+  scan $language $tl
   $form.Show(); $form.WindowState='Normal'; $form.Refresh()
   showOverlay $script:photo $script:words $sl $tl
   openImage $script:photo $imagePanel.Image
