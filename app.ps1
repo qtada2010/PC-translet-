@@ -80,6 +80,100 @@ function waitResult($op,$type){
  $task=$method.MakeGenericMethod($type).Invoke($null,@($op))
  $task.GetAwaiter().GetResult()
 }
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+public class RegionPicker : Form {
+ Point anchor; bool moving; public Rectangle Area;
+ public RegionPicker(Bitmap image,Rectangle screen){
+  FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual;
+  Bounds=screen; BackgroundImageLayout=ImageLayout.None; BackgroundImage=image;
+  TopMost=true; DoubleBuffered=true; Cursor=Cursors.Cross; ShowInTaskbar=false;
+ }
+ protected override void OnMouseDown(MouseEventArgs e){
+  if(e.Button!=MouseButtons.Left){DialogResult=DialogResult.Cancel;return;}
+  anchor=e.Location; moving=Capture=true;
+ }
+ protected override void OnMouseMove(MouseEventArgs e){
+  if(!moving)return;
+  Area=Rectangle.Intersect(ClientRectangle,Rectangle.FromLTRB(Math.Min(anchor.X,e.X),Math.Min(anchor.Y,e.Y),Math.Max(anchor.X,e.X),Math.Max(anchor.Y,e.Y)));Invalidate();
+ }
+ protected override void OnMouseUp(MouseEventArgs e){
+  if(!moving)return; OnMouseMove(e); moving=Capture=false;
+  if(Area.Width>=5 && Area.Height>=5)DialogResult=DialogResult.OK;
+ }
+ protected override void OnKeyDown(KeyEventArgs e){if(e.KeyCode==Keys.Escape)DialogResult=DialogResult.Cancel;}
+ protected override void OnPaint(PaintEventArgs e){
+  Graphics g=e.Graphics; var state=g.Save(); g.ExcludeClip(Area);
+  using(var shade=new SolidBrush(Color.FromArgb(105,0,0,15)))g.FillRectangle(shade,ClientRectangle);
+  g.Restore(state); g.DrawRectangle(Pens.Aquamarine,Area);
+ }
+ public static void PaintWord(Graphics g,string text,float x,float y,float w,float h,bool rtl){
+  if(w<1||h<1)return;
+  RectangleF box=new RectangleF(x,y,w,h);
+  using(var fmt=new StringFormat()){
+   fmt.Alignment=fmt.LineAlignment=StringAlignment.Center;
+   fmt.FormatFlags=StringFormatFlags.NoWrap | (rtl?StringFormatFlags.DirectionRightToLeft:0);
+   using(var baseFont=new Font("Segoe UI",h,GraphicsUnit.Pixel)){
+    var size=g.MeasureString(text,baseFont,PointF.Empty,fmt);
+    float px=h*Math.Min(w/Math.Max(1,size.Width),h/Math.Max(1,size.Height));
+    using(var font=new Font("Segoe UI",Math.Max(1,px),GraphicsUnit.Pixel)){
+     using(var bg=new SolidBrush(Color.FromArgb(17,30,48)))g.FillRectangle(bg,box);
+     g.DrawString(text,font,Brushes.White,box,fmt);
+    }
+   }
+  }
+ }
+}
+'@
+function showOverlay($photo,$words,$sl,$tl){
+ $dict=@{}
+ $unique=@($words | ForEach-Object {$_.Text} | Where-Object {$_ -match '\p{L}'} | Select-Object -Unique)
+ for($i=0;$i -lt $unique.Count;){
+  $batch=@(); $len=0
+  while($i -lt $unique.Count -and $batch.Count -lt 40 -and ($len -lt 480)){
+   $batch+=$unique[$i]; $len+=$unique[$i].Length+1; $i++
+  }
+  $status.Text="ترجمة كلمات الصورة  $i / $($unique.Count)"; $status.Refresh()
+  $lines=(requestTranslation ($batch -join "`n") $sl $tl).Trim() -split '\r?\n'
+  if($lines.Count -ne $batch.Count){
+   # Never place a shifted translation on the wrong word.
+   $lines=@(foreach($word in $batch){requestTranslation $word $sl $tl})
+  }
+  for($j=0;$j -lt $batch.Count;$j++){$dict[$batch[$j]]=$lines[$j]}
+ }
+ $painted=$photo.Clone(); $view=New-Object Windows.Forms.Form
+ try{
+  $canvas=[Drawing.Graphics]::FromImage($painted)
+  try{
+   foreach($word in $words){
+    $value=$dict[$word.Text]; if(!$value){continue}
+    $b=$word.BoundingRect
+    [RegionPicker]::PaintWord($canvas,$value,$b.X,$b.Y,$b.Width,$b.Height,($tl -in 'ar','ur','fa','he'))
+   }
+  }finally{$canvas.Dispose()}
+  $view.Text='PC Translate   |   اضغط مطوّلًا لرؤية الأصل   •   انقر مرتين للحجم الحقيقي   •   Esc للإغلاق'
+  $view.BackColor='#101725'; $view.WindowState='Maximized'; $view.AutoScroll=$true; $view.KeyPreview=$true
+  $pic=New-Object Windows.Forms.PictureBox
+  $pic.Dock='Fill'; $pic.SizeMode='Zoom'; $pic.Image=$painted
+  $view.Controls.Add($pic)
+  $pic.Add_MouseDown({$pic.Image=$photo}); $pic.Add_MouseUp({$pic.Image=$painted})
+  $pic.Add_DoubleClick({
+   if($pic.Dock -eq 'Fill'){$pic.Dock='None'; $pic.SizeMode='AutoSize'}else{$pic.SizeMode='Zoom'; $pic.Dock='Fill'}
+  })
+  $view.Add_KeyDown({if($_.KeyCode -eq 'Escape'){$view.Close()}})
+  [void]$view.ShowDialog($form)
+ }finally{$view.Dispose(); $painted.Dispose()}
+}
+function requestTranslation($chunk,$sl,$tl){
+   $q=[uri]::EscapeDataString($chunk)
+   $url="https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
+   $client=New-Object Net.WebClient; $client.Encoding=[Text.Encoding]::UTF8
+   try{$json=$client.DownloadString($url) | ConvertFrom-Json}finally{$client.Dispose()}
+   if(!$json[0]){throw 'تعذر الحصول على الترجمة'}
+   return ($(foreach($piece in $json[0]){[string]$piece[0]}) -join '')
+}
 function scan($language){
  $engine=$ocr::TryCreateFromLanguage($language)
  $r=[Windows.Forms.SystemInformation]::VirtualScreen
@@ -89,11 +183,21 @@ function scan($language){
  $soft=$stream=$null
  try{
   $g.CopyFromScreen($r.Location,[Drawing.Point]::Empty,$r.Size)
+  if($region.Checked){
+   $picker=[RegionPicker]::new($img,$r)
+   try{
+    if($picker.ShowDialog() -ne 'OK'){throw 'تم إلغاء التحديد'}
+    $crop=$img.Clone($picker.Area,$img.PixelFormat)
+   }finally{$picker.BackgroundImage=$null; $picker.Dispose()}
+   $g.Dispose(); $img.Dispose(); $img=$crop
+  }
   $img.Save($mem,[Drawing.Imaging.ImageFormat]::Png); $mem.Position=0
   $stream=[IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($mem)
   $d=waitResult ($decoder::CreateAsync($stream)) $decoder
   $soft=waitResult ($d.GetSoftwareBitmapAsync()) $bitmap
   $result=waitResult ($engine.RecognizeAsync($soft)) $resultType
+  $script:photo=$img.Clone()
+  $script:words=@(foreach($line in $result.Lines){foreach($word in $line.Words){$word}})
   $result.Lines.Text -join "`r`n"
  }finally{
   if($soft){$soft.Dispose()}; if($stream){$stream.Dispose()}
@@ -129,7 +233,7 @@ if(Test-Path $prefs){
  if($dst.Items.Contains($saved[1])){$dst.SelectedItem=$saved[1]}
 }
 $form.BackColor='#101725'; $form.ForeColor='#E6EDF9'; $title.ForeColor='#66E0CB'
-$form.ClientSize=New-Object Drawing.Size(850,610)
+$form.ClientSize=New-Object Drawing.Size(850,652)
 $form.AutoScroll=$true
 $src.SetBounds(448,102,374,32); $dst.SetBounds(28,102,374,32)
 $src.RightToLeft=$dst.RightToLeft='Yes'
@@ -174,7 +278,16 @@ foreach($label in @(@('لغة الشاشة',448,72,374),@('الترجمة إلى
  $caption=ui Label $label[0] $label[1] $label[2] $label[3] 30
  $caption.TextAlign='MiddleRight'; $caption.ForeColor='#B8C9E4'
 }
-$status=ui Label 'تُرسل النصوص فقط إلى ترجمة Google، وليس الصورة' 28 555 794 45
+$region=ui CheckBox 'تحديد منطقة بالسحب' 596 548 226 38
+$overlay=ui CheckBox 'عرض الترجمة على الصورة' 316 548 260 38
+$region.RightToLeft=$overlay.RightToLeft='Yes'; $overlay.Checked=$true
+$preview=ui Button 'عرض الصورة مجددًا' 28 548 250 38
+$preview.Enabled=$false
+$preview.Add_Click({
+ $timer.Stop()
+ try{showOverlay $script:photo $script:words $script:sourceCode $targets[$dst.Text]; $status.Text='تم عرض الصورة'}catch{$status.Text=$_.Exception.Message}finally{$timer.Start()}
+})
+$status=ui Label 'تُرسل النصوص فقط إلى ترجمة Google، وليس الصورة' 28 596 794 45
 $status.TextAlign='TopRight'; $status.ForeColor='#9DCECA'
 $copy=ui Button 'نسخ الترجمة' 28 499 374 40
 $copy.Add_Click({if($output.Text){[Windows.Forms.Clipboard]::SetText($output.Text)}})
@@ -186,7 +299,7 @@ $tray.Icon=[Drawing.SystemIcons]::Application; $tray.Text='PC Translate | Ctrl +
 $tray.Add_Click({$form.Show(); $form.WindowState='Normal'; $form.Activate()})
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=45
-$version=[version]'1.1.0'
+$version=[version]'1.2.0'
 $update=ui Button "تحديث التطبيق  •  $version" 614 20 208 38
 applyShortcut
 foreach($button in $copy,$retry,$hide,$update){$button.BackColor='#273954'}
@@ -260,6 +373,9 @@ function translateScreen([bool]$capture=$true) {
    ensureOCR $language
    $form.Hide(); Start-Sleep -Milliseconds 320
    $original.RightToLeft=if($sl -in 'ar','fa','he','ur'){'Yes'}else{'No'}
+   $preview.Enabled=$false
+   if($script:photo){$script:photo.Dispose(); $script:photo=$null}
+   $script:sourceCode=$sl
    $original.Text=scan $language
   }
   $output.Clear()
@@ -273,15 +389,14 @@ function translateScreen([bool]$capture=$true) {
   $output.RightToLeft=if($tl -in 'ar','ur','fa'){'Yes'}else{'No'}
   $status.Text='جارٍ الترجمة...'; $form.Show(); $form.Refresh()
   foreach($chunk in (translationChunks $text)){
-   $q=[uri]::EscapeDataString($chunk)
-   $url="https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
-   $client=New-Object Net.WebClient; $client.Encoding=[Text.Encoding]::UTF8
-   try{$json=$client.DownloadString($url) | ConvertFrom-Json}finally{$client.Dispose()}
-   if(!$json[0]){throw 'تعذر الحصول على الترجمة'}
-   foreach($piece in $json[0]){$output.AppendText([string]$piece[0])}
+   $output.AppendText((requestTranslation $chunk $sl $tl))
    if($chunk -match '\s$' -and $output.Text -notmatch '\s$'){
     if($chunk.EndsWith("`n")){$output.AppendText("`r`n")}else{$output.AppendText(' ')}
    }
+  }
+  if($capture){
+   $preview.Enabled=$true
+   if($overlay.Checked){showOverlay $script:photo $script:words $sl $tl}
   }
   $status.Text='تمت الترجمة • يُرسل النص فقط إلى Google'
  }catch{$status.Text=$_.Exception.Message}
@@ -301,4 +416,4 @@ $timer.Add_Tick({
 })
 $timer.Start()
 if($env:PCT_TRAY -eq '1'){$form.Add_Shown({$form.Hide()})}
-try{[Windows.Forms.Application]::Run($form)}finally{$tray.Dispose(); $timer.Dispose()}
+try{[Windows.Forms.Application]::Run($form)}finally{if($script:photo){$script:photo.Dispose()}; $tray.Dispose(); $timer.Dispose()}

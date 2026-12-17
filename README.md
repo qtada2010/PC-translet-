@@ -13,3 +13,6 @@ Download only PCTranslate-Setup.exe from GitHub Releases. Click تحديث ال�
 
 ### 1.1.0
 Choose the source language explicitly: it controls both OCR and translation. Correct recognition errors in the right pane and retranslate without capturing again. Shortcut dropdowns save immediately to `%LOCALAPPDATA%\PCTranslate.keys`. Pick an unused combination: polling does not reserve or suppress other applications' shortcuts.
+
+### 1.2.0
+Enable تحديد منطقة بالسحب before using the button or shortcut. Drag over the frozen desktop; Escape or right-click cancels. Only the crop is recognized. The optional overlay sends additional batches of individual words to Google; translations may differ from contextual text. Hold the mouse button for the original and double-click to toggle native size. The last capture is kept in memory until replaced or closed. Preview again repeats word translation requests.
