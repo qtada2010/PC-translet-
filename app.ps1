@@ -128,27 +128,28 @@ public class RegionPicker : Form {
 }
 '@
 function showOverlay($photo,$words,$sl,$tl){
- $dict=@{}
- $unique=@($words | ForEach-Object {$_.Text} | Where-Object {$_ -match '\p{L}'} | Select-Object -Unique)
- for($i=0;$i -lt $unique.Count;){
+ # Keep the translation on its own OCR record, never index by nullable text.
+ if(!$words.Count){throw 'لم يُكتشف نص قابل للترجمة. حدّد مساحة أكبر وتحقق من لغة الشاشة'}
+ for($i=0;$i -lt $words.Count;){
   $batch=@(); $len=0
-  while($i -lt $unique.Count -and $batch.Count -lt 40 -and ($len -lt 480)){
-   $batch+=$unique[$i]; $len+=$unique[$i].Length+1; $i++
+  while($i -lt $words.Count -and $batch.Count -lt 40 -and $len -lt 480){
+   $batch+=$words[$i]; $len+=$words[$i].Text.Length+1; $i++
   }
-  $status.Text="ترجمة كلمات الصورة  $i / $($unique.Count)"; $status.Refresh()
-  $lines=(requestTranslation ($batch -join "`n") $sl $tl).Trim() -split '\r?\n'
-  if($lines.Count -ne $batch.Count){
-   # Never place a shifted translation on the wrong word.
-   $lines=@(foreach($word in $batch){requestTranslation $word $sl $tl})
+  $status.Text="ترجمة كلمات الصورة  $i / $($words.Count)"; $status.Refresh()
+  $reply=requestTranslation ($batch.Text -join "`n") $sl $tl
+  $lines=@($reply.Trim() -split '\r?\n')
+  for($j=0;$j -lt $batch.Count;$j++){
+   $item=$batch[$j]
+   if($lines.Count -eq $batch.Count -and $lines[$j].Trim()){$item.Translation=$lines[$j].Trim()}
+   else{$item.Translation=requestTranslation $item.Text $sl $tl}
   }
-  for($j=0;$j -lt $batch.Count;$j++){$dict[$batch[$j]]=$lines[$j]}
  }
  $painted=$photo.Clone()
  try{
   $canvas=[Drawing.Graphics]::FromImage($painted)
   try{
    foreach($word in $words){
-    $value=$dict[$word.Text]; if(!$value){continue}
+    $value=$word.Translation
     $b=$word.BoundingRect
     [RegionPicker]::PaintWord($canvas,$value,$b.X,$b.Y,$b.Width,$b.Height,($tl -in 'ar','ur','fa','he'))
    }
@@ -178,8 +179,10 @@ function requestTranslation($chunk,$sl,$tl){
    $url="https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
    $client=New-Object Net.WebClient; $client.Encoding=[Text.Encoding]::UTF8
    try{$json=$client.DownloadString($url) | ConvertFrom-Json}finally{$client.Dispose()}
-   if(!$json[0]){throw 'تعذر الحصول على الترجمة'}
-   return ($(foreach($piece in $json[0]){[string]$piece[0]}) -join '')
+   if(!$json -or !$json[0]){throw 'تعذر الحصول على الترجمة'}
+   $reply=$(foreach($piece in $json[0]){if($piece){[string]$piece[0]}}) -join ''
+   if([string]::IsNullOrWhiteSpace($reply)){throw 'لم تُرجع خدمة الترجمة نصًا'}
+   return $reply
 }
 function scan($language){
  $engine=$ocr::TryCreateFromLanguage($language)
@@ -209,8 +212,17 @@ function scan($language){
   if($old -and $old -ne $script:photo){$old.Dispose()}
   if($script:photo){$script:photo.Dispose()}
   $script:photo=$next
-  $script:words=@(foreach($line in $result.Lines){foreach($word in $line.Words){$word}})
-  $result.Lines.Text -join "`r`n"
+  $script:words=@(
+   foreach($line in $result.Lines){
+    foreach($token in $line.Words){
+     $label=([string]$token.Text).Trim()
+     if($label -notmatch '\p{L}'){continue}
+     $rect=$token.BoundingRect
+     if($rect.Width -lt 1 -or $rect.Height -lt 1){continue}
+     [pscustomobject]@{Text=$label; BoundingRect=$rect; Translation=''}
+    }
+   }
+  )
  }finally{
   if($soft){$soft.Dispose()}; if($stream){$stream.Dispose()}
   $mem.Dispose(); $g.Dispose(); $img.Dispose()
@@ -306,7 +318,7 @@ $tray.Icon=[Drawing.SystemIcons]::Application; $tray.Text='PC Translate | Ctrl +
 $tray.Add_Click({$form.Show(); $form.WindowState='Normal'; $form.Activate()})
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=45
-$version=[version]'1.2.1'
+$version=[version]'1.2.2'
 $update=ui Button "تحديث التطبيق  •  $version" 614 20 208 38
 applyShortcut
 foreach($button in $preview,$hide,$update){$button.BackColor='#273954'}
@@ -366,13 +378,16 @@ function translateScreen {
   @($src.Text,$dst.Text) | Set-Content $prefs -Encoding UTF8
   ensureOCR $language
   $form.Hide(); Start-Sleep -Milliseconds 320
-  $text=scan $language
+  $targetName=[string]$dst.SelectedItem
+  if(!$targetName){throw 'اختر لغة الترجمة'}
+  $tl=$targets[$targetName]
+  if(!$tl){throw 'لغة الترجمة غير متوفرة'}
+  scan $language
   $form.Show(); $form.WindowState='Normal'; $form.Refresh()
-  if(!$text){throw 'لم يُكتشف نص. تحقق من لغة الشاشة'}
-  showOverlay $script:photo $script:words $sl $targets[$dst.Text]
+  showOverlay $script:photo $script:words $sl $tl
   openImage $script:photo $imagePanel.Image
   $status.Text='تمت الترجمة • يُرسل النص فقط إلى Google'
- }catch{$status.Text=$_.Exception.Message}
+ }catch{$status.Text="L$($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"}
  finally{$form.Show(); $form.WindowState='Normal'; $form.Activate(); $go.Enabled=$true; $timer.Start()}
 }
 $go.Add_Click({translateScreen})
