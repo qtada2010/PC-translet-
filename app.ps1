@@ -135,7 +135,7 @@ function showOverlay($photo,$words,$sl,$tl){
   while($i -lt $words.Count -and $batch.Count -lt 40 -and $len -lt 480){
    $batch+=$words[$i]; $len+=$words[$i].Text.Length+1; $i++
   }
-  $status.Text="ترجمة كلمات الصورة  $i / $($words.Count)"; $status.Refresh()
+  $status.Text="ترجمة أسطر الصورة  $i / $($words.Count)"; $status.Refresh()
   $reply=requestTranslation ($batch.Text -join "`n") $sl $tl
   $lines=@($reply.Trim() -split '\r?\n')
   for($j=0;$j -lt $batch.Count;$j++){
@@ -189,8 +189,6 @@ function scan($language){
  $r=[Windows.Forms.SystemInformation]::VirtualScreen
  $img=New-Object Drawing.Bitmap($r.Width,$r.Height)
  $g=[Drawing.Graphics]::FromImage($img)
- $mem=New-Object IO.MemoryStream
- $soft=$stream=$null
  try{
   $g.CopyFromScreen($r.Location,[Drawing.Point]::Empty,$r.Size)
   if($region.Checked){
@@ -201,31 +199,82 @@ function scan($language){
    }finally{$picker.BackgroundImage=$null; $picker.Dispose()}
    $g.Dispose(); $img.Dispose(); $img=$crop
   }
-  $img.Save($mem,[Drawing.Imaging.ImageFormat]::Png); $mem.Position=0
-  $stream=[IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($mem)
-  $d=waitResult ($decoder::CreateAsync($stream)) $decoder
-  $soft=waitResult ($d.GetSoftwareBitmapAsync()) $bitmap
-  $result=waitResult ($engine.RecognizeAsync($soft)) $resultType
   $next=$img.Clone()
   $old=$imagePanel.Image
   $imagePanel.Image=$next; $hint.Visible=$false; $preview.Enabled=$false
   if($old -and $old -ne $script:photo){$old.Dispose()}
   if($script:photo){$script:photo.Dispose()}
   $script:photo=$next
-  $script:words=@(
-   foreach($line in $result.Lines){
-    foreach($token in $line.Words){
-     $label=([string]$token.Text).Trim()
-     if($label -notmatch '\p{L}'){continue}
-     $rect=$token.BoundingRect
-     if($rect.Width -lt 1 -or $rect.Height -lt 1){continue}
-     [pscustomobject]@{Text=$label; BoundingRect=$rect; Translation=''}
-    }
+  $script:words=@()
+  $limit=[int]$ocr::MaxImageDimension
+  $ratio=$limit / [double][Math]::Max($img.Width,$img.Height)
+  $scale=[Math]::Min(1.0,$ratio)
+  if($img.Height -lt 140 -or $img.Width -lt 480){$scale=[Math]::Min(3.0,$ratio)}
+  foreach($invert in $false,$true){
+   $script:words=@(readCapture $img $engine $scale $invert)
+   if($script:words.Count){break}
+   $scale=[Math]::Min(2.0,$ratio)
+  }
+ }finally{
+  $g.Dispose(); $img.Dispose()
+ }
+}
+function readCapture($img,$engine,$scale,$invert){
+ $w=[int]($img.Width*$scale); $h=[int]($img.Height*$scale)
+ $inputImage=[Drawing.Bitmap]::new($w,$h)
+ $mem=New-Object IO.MemoryStream
+ $soft=$stream=$null
+ try{
+  $graphics=[Drawing.Graphics]::FromImage($inputImage)
+  $attrs=[Drawing.Imaging.ImageAttributes]::new()
+  try{
+   if($invert){
+    $matrix=[Drawing.Imaging.ColorMatrix]::new()
+    $matrix.Matrix00=$matrix.Matrix11=$matrix.Matrix22=-1
+    $matrix.Matrix40=$matrix.Matrix41=$matrix.Matrix42=1
+    $attrs.SetColorMatrix($matrix)
    }
-  )
+   $graphics.InterpolationMode='HighQualityBicubic'
+   $graphics.DrawImage($img,[Drawing.Rectangle]::new(0,0,$w,$h),0,0,$img.Width,$img.Height,[Drawing.GraphicsUnit]::Pixel,$attrs)
+  }finally{$graphics.Dispose(); $attrs.Dispose()}
+  $inputImage.Save($mem,[Drawing.Imaging.ImageFormat]::Png); $mem.Position=0
+  $stream=[IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($mem)
+  $d=waitResult ($decoder::CreateAsync($stream)) $decoder
+  $soft=waitResult ($d.GetSoftwareBitmapAsync()) $bitmap
+  $result=waitResult ($engine.RecognizeAsync($soft)) $resultType
+  $plain=[string]$result.Text
+  if($plain -notmatch '\p{L}'){return}
+  # A Windows Runtime collection may expose Text but no usable word bounds.
+  # Keep full sentences together and map scaled coordinates to the original.
+  $rows=@()
+  try{
+   foreach($line in $result.Lines){
+    $sentence=([string]$line.Text).Trim()
+    if($sentence -notmatch '\p{L}'){continue}
+    $left=$w; $top=$h; $right=$bottom=0
+    foreach($token in $line.Words){
+     $r=$token.BoundingRect
+     if(!$r.Width -or !$r.Height){continue}
+     $left=[Math]::Min([double]$left,[double]$r.X)
+     $top=[Math]::Min([double]$top,[double]$r.Y)
+     $right=[Math]::Max([double]$right,[double]($r.X+$r.Width))
+     $bottom=[Math]::Max([double]$bottom,[double]($r.Y+$r.Height))
+    }
+    if($right -le $left -or $bottom -le $top){$rows=@(); break}
+    $box=[Drawing.RectangleF]::new($left/$scale,$top/$scale,($right-$left)/$scale,($bottom-$top)/$scale)
+    $rows+=[pscustomobject]@{Text=$sentence; BoundingRect=$box; Translation=''}
+   }
+  }catch{$rows=@()}
+  if($rows.Count){return $rows}
+  $parts=@($plain -split '\r?\n' | Where-Object {$_ -match '\p{L}'})
+  $height=$img.Height / $parts.Count
+  for($n=0;$n -lt $parts.Count;$n++){
+   $box=[Drawing.RectangleF]::new(0,$n*$height,$img.Width,$height)
+   [pscustomobject]@{Text=$parts[$n]; BoundingRect=$box; Translation=''}
+  }
  }finally{
   if($soft){$soft.Dispose()}; if($stream){$stream.Dispose()}
-  $mem.Dispose(); $g.Dispose(); $img.Dispose()
+  $mem.Dispose(); $inputImage.Dispose()
  }
 }
 $src=ui ComboBox '' 24 102 270 32
@@ -318,7 +367,7 @@ $tray.Icon=[Drawing.SystemIcons]::Application; $tray.Text='PC Translate | Ctrl +
 $tray.Add_Click({$form.Show(); $form.WindowState='Normal'; $form.Activate()})
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=45
-$version=[version]'1.2.2'
+$version=[version]'1.2.3'
 $update=ui Button "تحديث التطبيق  •  $version" 614 20 208 38
 applyShortcut
 foreach($button in $preview,$hide,$update){$button.BackColor='#273954'}
