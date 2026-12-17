@@ -10,3 +10,9 @@ Rebuild with Python 3 and Zig 0.13 on PATH: `sh build.sh`. The launcher embeds a
 
 ## Updates
 Download only PCTranslate-Setup.exe from GitHub Releases. Click تحديث التطبيق to check the latest public stable release, download and verify its GitHub SHA-256 digest, replace the installed executable and restart. Close duplicate instances first. No background polling. For each release bump $version in app.ps1, rebuild and publish the installer with matching vX.Y.Z tag.
+
+### 1.1.0
+Choose the source language explicitly: it controls both OCR and translation. Correct recognition errors in the right pane and retranslate without capturing again. Shortcut dropdowns save immediately to `%LOCALAPPDATA%\PCTranslate.keys`. Pick an unused combination: polling does not reserve or suppress other applications' shortcuts.
+
+### 1.2.0
+Enable تحديد منطقة بالسحب before using the button or shortcut. Drag over the frozen desktop; Escape or right-click cancels. Only the crop is recognized. The optional overlay sends additional batches of individual words to Google; translations may differ from contextual text. Hold the mouse button for the original and double-click to toggle native size. The last capture is kept in memory until replaced or closed. Preview again repeats word translation requests.
